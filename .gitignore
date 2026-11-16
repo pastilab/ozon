@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+*service-account*.json
+*credentials*.json
+*token*.json
+secrets/
+*.pem
+*.key
+
+# Local exports and temp files
+data/
+exports/
+*.log
+.DS_Store
+.idea/
+.vscode/
