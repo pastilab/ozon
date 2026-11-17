@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from .archive import ArchiveError, capture, load_snapshot
 from .catalog import capture_catalog
 from .connections import DEFAULT_STORE, bind_store, report_target, seller_for_store, sheets_environ, store_alias
+from .fx import BuyerFx, CbrRates
 from .report import ReportClient, ReportSheets
 from .seller import SellerAPIError
 from .sheets import SheetsError
@@ -98,6 +99,8 @@ def _parser():
     daily.add_argument("--fbo", type=Path, required=True)
     daily.add_argument("--fbs", type=Path, required=True)
     daily.add_argument("--observed-cells", type=Path, required=True)
+    daily.add_argument("--ozon-rub-evidence", type=Path)
+    daily.add_argument("--fx-offline", action="store_true", help="Use only cached CBR daily responses")
     apply = commands.add_parser("apply", help="Apply only explicitly approved proposals")
     apply.add_argument("preview", type=Path)
     apply.add_argument("--snapshot", required=True)
@@ -134,9 +137,11 @@ def _run(args):
             raise ValueError("Select a bounded range of the SportBerry block")
         observation = _ReadOnlyObservation(observed, request)
         _, existing = observation.read_cells(sheet, worksheet_range.upper())
+        evidence = _read_object(args.ozon_rub_evidence) if args.ozon_rub_evidence else None
+        rates = CbrRates(args.data_dir / "fx" / "cbr", offline=args.fx_offline)
         result = daily_totals(snapshot, {
             "FBO": read_posting_report(args.fbo), "FBS": read_posting_report(args.fbs),
-        })
+        }, BuyerFx(rates, evidence))
         return {
             **result, "sheet": sheet, "range": worksheet_range.upper(),
             "cells": address_preview(result, worksheet_range, existing),
@@ -190,7 +195,7 @@ def main(argv=None):
 
 def _json_decimal(value):
     if isinstance(value, Decimal):
-        return format(value, ".2f")
+        return format(value, "f")
     raise TypeError("Unsupported JSON value")
 
 
