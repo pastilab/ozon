@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import date
+from decimal import Decimal
 import json
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ from .connections import DEFAULT_STORE, bind_store, report_target, seller_for_st
 from .report import ReportClient, ReportSheets
 from .seller import SellerAPIError
 from .sheets import SheetsError
+from .sportberry_daily import address_preview, daily_totals, read_posting_report
 
 
 def _read_object(path):
@@ -91,6 +93,11 @@ def _parser():
     preview.add_argument("--snapshot")
     preview.add_argument("--observed-cells", type=Path, help="bounded read exported by the agent")
     preview.add_argument("--output", type=Path)
+    daily = commands.add_parser("sportberry-daily", help="Calculate a read-only SportBerry daily preview")
+    daily.add_argument("--snapshot", required=True)
+    daily.add_argument("--fbo", type=Path, required=True)
+    daily.add_argument("--fbs", type=Path, required=True)
+    daily.add_argument("--observed-cells", type=Path, required=True)
     apply = commands.add_parser("apply", help="Apply only explicitly approved proposals")
     apply.add_argument("preview", type=Path)
     apply.add_argument("--snapshot", required=True)
@@ -115,6 +122,24 @@ def _run(args):
             "snapshot_id": manifest["snapshot_id"], "window": manifest["window"],
             "complete": manifest["complete"], "records": len(records),
             "store_id": manifest.get("store_id"),
+        }
+    if args.command == "sportberry-daily":
+        if args.store != "sportberry":
+            raise ValueError("Select --store sportberry")
+        observed = _read_object(args.observed_cells)
+        request = {**observed, "spreadsheet_id": _spreadsheet_id(observed.get("spreadsheet_id"))}
+        report_target(request, args.store)
+        sheet, worksheet_range = observed.get("sheet"), observed.get("range")
+        if sheet != "по дням Ozon" or not isinstance(worksheet_range, str):
+            raise ValueError("Select a bounded range of the SportBerry block")
+        observation = _ReadOnlyObservation(observed, request)
+        _, existing = observation.read_cells(sheet, worksheet_range.upper())
+        result = daily_totals(snapshot, {
+            "FBO": read_posting_report(args.fbo), "FBS": read_posting_report(args.fbs),
+        })
+        return {
+            **result, "sheet": sheet, "range": worksheet_range.upper(),
+            "cells": address_preview(result, worksheet_range, existing),
         }
     if args.command == "preview":
         request = _read_object(args.request)
@@ -153,7 +178,7 @@ def main(argv=None):
     args = _parser().parse_args(argv)
     try:
         result = _run(args)
-        print(json.dumps(result, ensure_ascii=True, allow_nan=False))
+        print(json.dumps(result, ensure_ascii=True, allow_nan=False, default=_json_decimal))
     except (ArchiveError, SellerAPIError, SheetsError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1
@@ -161,6 +186,12 @@ def main(argv=None):
         print("Local tool failed; no raw response or credentials logged", file=sys.stderr)
         return 1
     return 0
+
+
+def _json_decimal(value):
+    if isinstance(value, Decimal):
+        return format(value, ".2f")
+    raise TypeError("Unsupported JSON value")
 
 
 if __name__ == "__main__":
