@@ -91,9 +91,9 @@ class SellerClient:
                 with self._open(request, timeout=self._timeout) as response:
                     if getattr(response, "status", 200) != 200:
                         raise SellerAPIError("Ozon returned an unexpected success status")
-                    return json.loads(
-                        response.read(), parse_float=Decimal, parse_constant=_invalid_json_constant
-                    )
+                    body = response.read()
+                    parsed = json.loads(body, parse_float=Decimal, parse_constant=_invalid_json_constant)
+                    return parsed, body
             except HTTPError as error:
                 status = error.code
                 header = error.headers.get("Retry-After") if error.headers else None
@@ -115,10 +115,12 @@ class SellerClient:
                 self._sleep(delay)
         raise SellerAPIError(message)
 
-    def list_postings(self, scheme, since, to, *, limit=100, max_pages=1000):
+    def list_postings(self, scheme, since, to, *, limit=100, max_pages=1000, page_observer=None):
         """Return a complete cursor walk, with raw data for private reconciliation.
 
         Window, page size, and page count bounds are local diagnostic limits.
+        The optional observer receives (page number, exact response bytes, parsed page).
+        It must treat the parsed page as read-only.
         """
         path = _PATHS.get(scheme.upper()) if isinstance(scheme, str) else None
         if path is None:
@@ -142,8 +144,8 @@ class SellerClient:
         }
         postings_by_number = {}
         seen_cursors = set()
-        for _ in range(max_pages):
-            result = self._request_page(path, payload)
+        for page_number in range(1, max_pages + 1):
+            result, body = self._request_page(path, payload)
             if not isinstance(result, dict) or type(result.get("has_next")) is not bool:
                 raise SellerAPIError("Invalid Ozon page or missing pagination marker")
             postings = result.get("postings")
@@ -164,10 +166,12 @@ class SellerClient:
             cursor = result.get("cursor", "")
             if not isinstance(cursor, str):
                 raise SellerAPIError("Invalid Ozon pagination cursor")
+            if result["has_next"] and (not postings or not cursor.strip() or cursor in seen_cursors):
+                raise SellerAPIError("Incomplete Ozon pagination")
+            if page_observer is not None:
+                page_observer(page_number, body, result)
             if not result["has_next"]:
                 return tuple(postings_by_number.values())
-            if not postings or not cursor.strip() or cursor in seen_cursors:
-                raise SellerAPIError("Incomplete Ozon pagination")
             seen_cursors.add(cursor)
             payload["cursor"] = cursor
         raise SellerAPIError("Ozon page limit reached before listing was complete")
