@@ -79,6 +79,17 @@ class ImportOrdersTests(unittest.TestCase):
         self.assertEqual(observation["total_discount_value"], "2.50")
         self.assertNotIn("unrelated", observation)
 
+    def test_structured_money_preserves_observed_components(self):
+        observed = posting("001-1", products=[{
+            "sku": 100, "price": {"units": "120", "nanos": 500000000, "currency_code": "RUB"},
+        }])
+        row, = import_orders.normalize_postings("mock-account", "FBO", [observed])
+        values = column_values(row)
+        self.assertEqual(json.loads(values["price"]), {
+            "units": "120", "nanos": "500000000", "currency_code": "RUB",
+        })
+        self.assertEqual(values["currency_code"], "RUB")
+
     def test_ambiguous_item_identity_blocks_window_before_sheets(self):
         ambiguous = posting("001-1", products=[{"sku": 100}, {"sku": 100}])
         with patch.object(import_orders.SellerClient, "from_env") as create_seller:
