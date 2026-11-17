@@ -36,6 +36,33 @@ class FakeSeller:
 
 
 class StoreIsolationTests(unittest.TestCase):
+    def test_split_order_keeps_item_units_separate_from_order_count_and_store(self):
+        class SplitSeller(FakeSeller):
+            def list_postings(self, scheme, since, to, *, page_observer):
+                parts = [
+                    {"posting_number": "first", "order_number": "same-order",
+                     "products": [{"sku": 42, "quantity": 2}]},
+                    {"posting_number": "second", "order_number": "same-order",
+                     "products": [{"sku": 42, "quantity": 1}]},
+                ]
+                page = {"has_next": False, "postings": [*parts, parts[0]] if scheme == "FBO" else []}
+                page_observer(1, json.dumps(page).encode(), page)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archived = {}
+            for alias in ("sportberry", "another"):
+                snap = capture(SplitSeller(), START, END, root, store_id=alias)
+                _, rows = load_snapshot(root, snap["snapshot_id"], store_id=alias)
+                archived[alias] = rows
+            rows = archived["sportberry"]
+            self.assertEqual(len({row["order_number"] for row in rows}), 1)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(sum(row["quantity"] for row in rows), 3)
+            self.assertTrue(all(row["store_id"] == "sportberry" for row in rows))
+            self.assertFalse({row["record_key"] for row in rows} & {
+                row["record_key"] for row in archived["another"]
+            })
+
     def test_same_sku_and_offer_have_separate_catalogs_archives_and_raw_keys(self):
         client = FakeSeller()
         with TemporaryDirectory() as tmp:
