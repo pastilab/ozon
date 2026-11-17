@@ -42,8 +42,72 @@ jobs:
           GOOGLE_SPREADSHEET_ID: ${{ secrets.GOOGLE_SPREADSHEET_ID || vars.GOOGLE_SPREADSHEET_ID }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: |
-          args=()
-          if [[ "$WRITE_ORDERS" == true ]]; then
-            args+=(--write)
-          fi
-          python3 -m ozon_sync.import_orders "${args[@]}" -- "$START_DATE" "$END_DATE"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          import sys
+          
+          from ozon_sync.import_orders import HEADERS
+          from ozon_sync.sheets import SheetsError, SheetsWriter
+          
+          source = "1AaBZTRkqgHs1-fIi_FLp23esDDMorhJY_EvWqJmuKDs"
+          target = os.environ.get("GOOGLE_SPREADSHEET_ID", "")
+          start = os.environ["START_DATE"]
+          end = os.environ["END_DATE"]
+          write = os.environ["WRITE_ORDERS"] == "true"
+          if not target or target == source:
+              sys.exit("Google Sheets target missing or is the original spreadsheet")
+          if write and (start, end) != ("2026-11-14", "2026-11-16"):
+              sys.exit("Write is only approved for the OZ-003 test window")
+          
+          def snapshot(writer):
+              params = {"fields": (
+                  "spreadsheetId,properties(title),sheets(properties(sheetId,title),"
+                  "data(startRow,startColumn,rowData(values(userEnteredValue,note)))"
+                  ")"
+              )}
+              response = writer._request("read", writer._session.get, writer._url, params=params)
+              book = response.json()
+              title = book["properties"]["title"].casefold()
+              if book["spreadsheetId"] != target or not any(
+                  marker in title for marker in ("копия", "тест", "copy", "test", "oz-003")
+              ):
+                  raise SheetsError("Google Sheets target was not verified as the configured test copy")
+              protected = []
+              for sheet in book["sheets"]:
+                  props = sheet["properties"]
+                  raw = props["title"] == "ozon_raw"
+                  if not raw:
+                      protected.append((props["sheetId"], -1, -1, props["title"]))
+                  for grid in sheet.get("data", []):
+                      for row, cells in enumerate(grid.get("rowData", []), grid.get("startRow", 0)):
+                          for col, cell in enumerate(cells.get("values", []), grid.get("startColumn", 0)):
+                              if raw and col < len(HEADERS):
+                                  cell = {"note": cell["note"]} if "note" in cell else {}
+                              if cell:
+                                  protected.append((props["sheetId"], row, col, cell))
+              payload = json.dumps(sorted(protected, key=lambda entry: entry[:3]), sort_keys=True)
+              return hashlib.sha256(payload.encode()).hexdigest()
+          
+          try:
+              writer = SheetsWriter.from_env()
+              before = snapshot(writer)
+              print("Google Sheets target verified as test copy", flush=True)
+              args = [sys.executable, "-m", "ozon_sync.import_orders"]
+              if write:
+                  args.append("--write")
+              run = subprocess.run([*args, "--", start, end], check=False)
+              after = snapshot(writer)
+              if before != after:
+                  sys.exit("Protected cells changed during the run; inspect the test copy")
+              print("Protected cells, formulas and notes unchanged", flush=True)
+              sys.exit(run.returncode)
+          except SheetsError as error:
+              sys.exit(str(error))
+          except ValueError:
+              sys.exit("Google Sheets configuration or verification response is invalid")
+          except Exception:
+              sys.exit("Google Sheets verification failed; no raw response logged")
+          PY
