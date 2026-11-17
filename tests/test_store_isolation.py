@@ -8,6 +8,7 @@ from ozon_sync.archive import ArchiveError, capture, load_snapshot
 from ozon_sync.catalog import capture_catalog, collect_catalog
 from ozon_sync.connections import bind_store, report_target, seller_for_store, sheets_environ
 from ozon_sync.import_orders import normalize_postings
+from ozon_sync.group_mapping import group_mapping
 from ozon_sync.report import ReportClient, ReportError
 from ozon_sync.seller import SellerClient
 
@@ -46,7 +47,7 @@ class StoreIsolationTests(unittest.TestCase):
                 path = Path(catalog["catalog"])
                 self.assertEqual(path.parent.parent, root / "catalog" / alias)
                 row = json.loads(path.read_text().splitlines()[0])
-                self.assertIsNone(row["report_group"])
+                self.assertEqual(row["report_group"], "SportBerry" if alias == "sportberry" else None)
                 row_keys.append(row["key"])
                 result = capture(client, START, END, root, store_id=alias)
                 manifest, rows = load_snapshot(root, result["snapshot_id"], store_id=alias)
@@ -87,6 +88,19 @@ class StoreIsolationTests(unittest.TestCase):
         self.assertEqual(summary["archived_skus"], 1)
         self.assertEqual(len(rows), 3)
         self.assertEqual(missing, [])
+        self.assertTrue(all(row["report_group"] == "SportBerry" for row in rows))
+
+    def test_group_is_scoped_to_observed_sku_store_and_approved_period(self):
+        for sku in ("1173963151", "archive-sku"):
+            status = group_mapping("sportberry", sku, START, {sku})
+            self.assertEqual(status["report_group"], "SportBerry")
+            self.assertEqual(status["report_group_rule"], "sportberry-all-skus-v1")
+        for alias, sku, on in (
+            ("other", "1173963151", START),
+            ("sportberry", "unobserved", START),
+            ("sportberry", "1173963151", date(2026, 11, 13)),
+        ):
+            self.assertIsNone(group_mapping(alias, sku, on, {"1173963151"})["report_group"])
 
     def test_other_store_requires_separate_credentials_and_explicit_target(self):
         env = {"OZON_CLIENT_ID": "first", "OZON_API_KEY": "fake", "GOOGLE_SERVICE_ACCOUNT_JSON": "fake"}
