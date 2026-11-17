@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from .report import _bounds, _observed
+from .fx import BuyerFx, amount
 from .seller import _moscow_midnight
 from .sheets import _column_letter
 
@@ -42,7 +43,7 @@ def read_posting_report(path):
     return rows
 
 
-def daily_totals(snapshot, reports):
+def daily_totals(snapshot, reports, fx=None):
     manifest, records = snapshot
     if manifest.get("store_id") != "sportberry" or manifest.get("complete") is not True:
         raise ValueError("A complete SportBerry archive is required")
@@ -52,6 +53,7 @@ def daily_totals(snapshot, reports):
     start = date.fromisoformat(window["moscow_start"])
     end = date.fromisoformat(window["moscow_end_exclusive"])
     zone = _moscow_midnight(start).tzinfo
+    fx = BuyerFx() if fx is None else fx
 
     by_key = {}
     by_signature = defaultdict(list)
@@ -70,7 +72,7 @@ def daily_totals(snapshot, reports):
             raise ValueError("Invalid or duplicate SportBerry archive posting item")
         signature = (scheme, sku, processed.replace(microsecond=0), record["quantity"],
                      _money(record["observed_price"]["amount"]))
-        by_key[key] = (signature, day, record["status"], record["order_number"])
+        by_key[key] = (signature, day, record["status"], record["order_number"], record["record_key"])
         by_signature[signature].append(key)
         posting_items.add(key[1:])
 
@@ -91,7 +93,8 @@ def daily_totals(snapshot, reports):
                              int(row["Количество"]), _money(row["Предельная цена"]))
             except (KeyError, TypeError, ValueError):
                 raise ValueError("Invalid posting report identity fields") from None
-            paid = (currency, _money(row.get("Оплачено покупателем")))
+            raw_paid = row.get("Оплачено покупателем")
+            paid = (currency, _money(raw_paid) if currency == "RUB" else amount(raw_paid))
             if row.get("Номер отправления"):
                 key = (scheme, row["Номер отправления"], row["SKU"])
             else:
@@ -128,10 +131,13 @@ def daily_totals(snapshot, reports):
             "rows": 0, "quantity": 0, "cancelled_quantity": 0, "multi_quantity_rows": 0,
             "paid_per_unit": {}, "paid_line_total": {},
             "seller_cap_rub": Decimal("0.00"),
+            "rub_if_per_unit": Decimal("0.00"), "rub_if_line_total": Decimal("0.00"),
+            "fx_blockers": {}, "estimated_fx": False,
         }
     postings_by_order = defaultdict(set)
+    fx_audit = []
     for key, (currency, paid) in paid_by_key.items():
-        signature, day, status, order_number = by_key[key]
+        signature, day, status, order_number, record_key = by_key[key]
         scheme, _, _, quantity, cap = signature
         totals = days[day.isoformat()]
         totals["rows"] += 1
@@ -142,6 +148,14 @@ def daily_totals(snapshot, reports):
         totals["paid_line_total"][currency] = totals["paid_line_total"].get(currency, Decimal("0.00")) + paid
         totals["seller_cap_rub"] += cap * quantity
         postings_by_order[scheme, order_number].add(key[1])
+        conversion = fx.convert(record_key, day, currency, paid, quantity)
+        fx_audit.append(conversion)
+        if "blocker" in conversion:
+            totals["fx_blockers"][currency] = conversion["blocker"]
+        else:
+            totals["rub_if_line_total"] += conversion["rub_if_line_total"]
+            totals["rub_if_per_unit"] += conversion["rub_if_per_unit"]
+            totals["estimated_fx"] |= conversion["estimated_fx"]
     return {
         "rules_version": "sportberry-daily-v1",
         "snapshot_id": manifest["snapshot_id"],
@@ -150,6 +164,7 @@ def daily_totals(snapshot, reports):
         "duplicate_report_rows": duplicates,
         "anonymized_equal_amount_groups": len(anonymous_groups),
         "split_order_groups": sum(len(postings) > 1 for postings in postings_by_order.values()),
+        "fx_audit": sorted(fx_audit, key=lambda row: row["record_key"]),
     }
 
 
@@ -160,10 +175,11 @@ def address_preview(result, worksheet_range, observed_cells):
     cells = []
     for column, (day, totals) in enumerate(result["days"].items(), left + 1):
         per_unit, line_total = totals["paid_per_unit"], totals["paid_line_total"]
-        rub_subtotal = per_unit.get("RUB", Decimal("0.00"))
-        has_foreign = any(currency != "RUB" for currency in per_unit)
+        ambiguous_scale = per_unit != line_total
+        fx_blockers = totals["fx_blockers"]
+        rub = totals["rub_if_per_unit"]
         for row, metric, proposed in (
-            (top + 1, "sum_orders_rub", None if has_foreign else rub_subtotal),
+            (top + 1, "sum_orders_rub", None if ambiguous_scale or fx_blockers else rub),
             (bottom + 1, "quantity", totals["quantity"]),
         ):
             address = f"{_column_letter(column)}{row}"
@@ -173,11 +189,16 @@ def address_preview(result, worksheet_range, observed_cells):
                 "previous_value_or_formula": previous, "preview_value": proposed,
             }
             if metric == "sum_orders_rub":
-                cell["conditional_on_paid_per_unit"] = per_unit != line_total
+                cell["conditional_on_paid_per_unit"] = ambiguous_scale
                 cell["paid_subtotals_by_currency"] = per_unit
-                if per_unit != line_total:
+                cell["estimated_fx"] = totals["estimated_fx"]
+                if ambiguous_scale:
                     cell["alternative_if_paid_is_line_total"] = line_total
-                if has_foreign:
-                    cell["blocker"] = "mixed_buyer_currencies"
+                    if not fx_blockers:
+                        cell["rub_scenarios"] = {
+                            "per_unit": rub, "line_total": totals["rub_if_line_total"],
+                        }
+                if fx_blockers:
+                    cell["fx_blockers"] = fx_blockers
             cells.append(cell)
     return cells

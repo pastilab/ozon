@@ -1,12 +1,15 @@
 from decimal import Decimal
+from unittest.mock import Mock
 import unittest
 
+from ozon_sync.fx import BuyerFx
 from ozon_sync.sportberry_daily import address_preview, daily_totals
 
 
 def posting(number, timestamp, *, quantity=1, status="delivering", scheme="FBO"):
     return {
         "store_id": "sportberry", "scheme": scheme, "posting_number": number,
+        "record_key": number,
         "order_number": "split-order", "sku": "archived-sku",
         "source_in_process_at": timestamp, "quantity": quantity, "status": status,
         "identity_status": "unique_sku", "currency": "RUB", "observed_price": {"amount": "913"},
@@ -23,12 +26,12 @@ def report(record, *, paid="651.43", currency="RUB"):
     }
 
 
-def calculate(records, fbo, fbs=()):
+def calculate(records, fbo, fbs=(), fx=None):
     manifest = {
         "complete": True, "store_id": "sportberry", "snapshot_id": "test",
         "window": {"moscow_start": "2026-11-14", "moscow_end_exclusive": "2026-11-16"},
     }
-    return daily_totals((manifest, records), {"FBO": fbo, "FBS": fbs})
+    return daily_totals((manifest, records), {"FBO": fbo, "FBS": fbs}, fx)
 
 
 class SportBerryDailyTests(unittest.TestCase):
@@ -55,6 +58,22 @@ class SportBerryDailyTests(unittest.TestCase):
             "RUB": Decimal("651.43"), "KZT": Decimal("7133.00"),
         })
         self.assertEqual(preview["DO44"]["preview_value"], 2)
+
+    def test_fx_completes_mixed_day_but_does_not_choose_a_quantity_scale(self):
+        rub = posting("rub", "2026-11-14T10:00:00Z", quantity=2)
+        kzt = posting("kzt", "2026-11-15T10:00:00Z", scheme="FBS")
+        rates = Mock()
+        rates.quote.return_value = {
+            "source": "CBR", "effective_date": "2026-11-14", "nominal": 100,
+            "rate_rub": Decimal("18.5185"),
+        }
+        result = calculate([rub, kzt], [report(rub)], [report(kzt, paid="7133", currency="KZT")], BuyerFx(rates))
+        preview = {cell["A1"]: cell for cell in address_preview(result, "DN43:DO44", {})}
+        self.assertIsNone(preview["DN43"]["preview_value"])
+        self.assertEqual(preview["DN43"]["rub_scenarios"]["line_total"], Decimal("651.43"))
+        self.assertEqual(preview["DO43"]["preview_value"], Decimal("1320.92"))
+        self.assertTrue(preview["DO43"]["estimated_fx"])
+        self.assertEqual(len(result["fx_audit"]), 2)
 
     def test_anonymous_split_requires_matching_cardinality_and_uniform_amounts(self):
         first = posting("first", "2026-11-14T10:00:00Z")
