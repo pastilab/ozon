@@ -9,8 +9,10 @@ import sys
 from urllib.parse import urlparse
 
 from .archive import ArchiveError, capture, load_snapshot
+from .catalog import capture_catalog
+from .connections import DEFAULT_STORE, bind_store, report_target, seller_for_store, sheets_environ, store_alias
 from .report import ReportClient, ReportSheets
-from .seller import SellerAPIError, SellerClient
+from .seller import SellerAPIError
 from .sheets import SheetsError
 
 
@@ -75,10 +77,13 @@ def _date_arg(value):
 def _parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
+    parser.add_argument("--store", type=store_alias, default=DEFAULT_STORE)
+    parser.add_argument("--legacy-archive", action="store_true", help="read unscoped OZ-005 archive")
     commands = parser.add_subparsers(dest="command", required=True)
     fetch = commands.add_parser("fetch", help="Read Ozon and create a local snapshot")
     fetch.add_argument("start", type=_date_arg, help="first Moscow date")
     fetch.add_argument("end", type=_date_arg, help="exclusive Moscow end date")
+    commands.add_parser("catalog", help="Read and publish the complete local SKU register")
     inspect = commands.add_parser("inspect", help="Verify a snapshot and summarize its records")
     inspect.add_argument("snapshot")
     preview = commands.add_parser("preview", help="Read existing report cells and prepare proposals")
@@ -94,22 +99,33 @@ def _parser():
 
 
 def _run(args):
-    if args.command == "fetch":
-        return capture(SellerClient.from_env(), args.start, args.end, args.data_dir)
-    snapshot = load_snapshot(args.data_dir, args.snapshot) if args.snapshot else None
+    if args.legacy_archive and (args.store != DEFAULT_STORE or args.command not in ("inspect", "preview")):
+        raise ValueError("Legacy archives are read-only and cannot be used for other stores")
+    if args.command in ("fetch", "catalog"):
+        client = seller_for_store(args.store)
+        bind_store(args.data_dir, args.store, client)
+        if args.command == "catalog":
+            return capture_catalog(client, args.store, args.data_dir)
+        return capture(client, args.start, args.end, args.data_dir, store_id=args.store)
+    namespace = None if args.legacy_archive else args.store
+    snapshot = load_snapshot(args.data_dir, args.snapshot, store_id=namespace) if args.snapshot else None
     if args.command == "inspect":
         manifest, records = snapshot
         return {
             "snapshot_id": manifest["snapshot_id"], "window": manifest["window"],
             "complete": manifest["complete"], "records": len(records),
+            "store_id": manifest.get("store_id"),
         }
     if args.command == "preview":
         request = _read_object(args.request)
+        report_target(request, args.store)
+        if namespace is not None:
+            request["store_id"] = args.store
         request["spreadsheet_id"] = _spreadsheet_id(request.get("spreadsheet_id"))
         if args.observed_cells:
             client = ReportClient(_ReadOnlyObservation(_read_object(args.observed_cells), request))
         else:
-            client = ReportClient(ReportSheets.from_env(request["spreadsheet_id"]))
+            client = ReportClient(ReportSheets.from_env(request["spreadsheet_id"], sheets_environ(args.store)))
         result = client.preview(request, snapshot)
         if args.output:
             try:
@@ -125,8 +141,11 @@ def _run(args):
             return {"preview_digest": result["digest"], "cells_by_status": counts}
         return result
     preview = _read_object(args.preview)
+    report_target(preview, args.store)
     approval = _read_object(args.approval)
-    client = ReportClient(ReportSheets.from_env(_spreadsheet_id(preview.get("spreadsheet_id"))))
+    client = ReportClient(ReportSheets.from_env(
+        _spreadsheet_id(preview.get("spreadsheet_id")), sheets_environ(args.store),
+    ))
     return client.apply(preview, approval, snapshot)
 
 

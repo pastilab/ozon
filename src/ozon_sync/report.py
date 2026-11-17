@@ -8,6 +8,7 @@ import os
 import re
 
 from .sheets import SheetsError, SheetsWriter, _column_letter
+from .connections import store_alias
 
 
 RULES_VERSION = "oz-005-v1"
@@ -74,7 +75,8 @@ def _digest(value):
 
 
 def _request(request, spreadsheet_id):
-    if not isinstance(request, dict) or set(request) != {*_TARGET_KEYS, "cells"}:
+    required = {*_TARGET_KEYS, "cells"}
+    if not isinstance(request, dict) or set(request) not in (required, required | {"store_id"}):
         raise ReportError("Invalid report request")
     if (
         not isinstance(spreadsheet_id, str) or not _SPREADSHEET.fullmatch(spreadsheet_id)
@@ -112,11 +114,13 @@ def _request(request, spreadsheet_id):
         cells[address] = {**cell, "A1": address}
 
     target = {key: request[key] for key in _TARGET_KEYS}
+    if "store_id" in request:
+        target["store_id"] = store_alias(request["store_id"])
     target.update(range=request["range"].upper(), period=period)
     return target, cells
 
 
-def _evidence(snapshot, period):
+def _evidence(snapshot, period, store_id=None):
     if snapshot is None:
         return {"snapshot_id": None, "snapshot_digest": None}, {}
     if not isinstance(snapshot, (tuple, list)) or len(snapshot) != 2:
@@ -124,7 +128,9 @@ def _evidence(snapshot, period):
     manifest, records = snapshot
     if (
         not isinstance(manifest, dict) or manifest.get("complete") is not True
-        or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1
+        or type(manifest.get("schema_version")) is not int
+        or manifest["schema_version"] != (1 if store_id is None else 2)
+        or manifest.get("store_id") != store_id
         or not isinstance(manifest.get("snapshot_id"), str) or not manifest["snapshot_id"]
         or not isinstance(manifest.get("window"), dict)
         or any(manifest["window"].get(key) != period[key] for key in _PERIOD_KEYS)
@@ -134,7 +140,7 @@ def _evidence(snapshot, period):
     by_key = {}
     for record in records:
         key = record.get("record_key") if isinstance(record, dict) else None
-        if not isinstance(key, str) or not key or key in by_key:
+        if not isinstance(key, str) or not key or key in by_key or record.get("store_id") != store_id:
             raise ReportError("The archive contains missing or duplicate record keys")
         by_key[key] = record
     return {"snapshot_id": manifest["snapshot_id"], "snapshot_digest": _digest(manifest)}, by_key
@@ -186,7 +192,7 @@ class ReportClient:
     def preview(self, request, snapshot=None):
         """Read target cells; unsupported requests remain visible and unwritable."""
         target, cells = _request(request, self._sheets.spreadsheet_id)
-        archive, records = _evidence(snapshot, target["period"])
+        archive, records = _evidence(snapshot, target["period"], target.get("store_id"))
         sheet_id, current = self._sheets.read_cells(target["sheet"], target["range"])
         proposals = []
         for address, cell in cells.items():
@@ -230,6 +236,8 @@ class ReportClient:
             raise ReportError("Owner approval must match the unchanged preview and select unique cells")
         try:
             request = {key: preview[key] for key in _TARGET_KEYS}
+            if "store_id" in preview:
+                request["store_id"] = preview["store_id"]
             request["cells"] = [
                 {
                     "A1": cell["A1"], "metric": cell["metric"], "proposed_value": cell["proposed_value"],
@@ -241,7 +249,7 @@ class ReportClient:
         except (KeyError, TypeError):
             raise ReportError("Invalid report preview artifact") from None
         target, cells = _request(request, self._sheets.spreadsheet_id)
-        archive, records = _evidence(snapshot, target["period"])
+        archive, records = _evidence(snapshot, target["period"], target.get("store_id"))
         if snapshot is None or any(preview.get(key) != value for key, value in archive.items()):
             raise ReportError("Apply requires the same verified complete archive as preview")
 

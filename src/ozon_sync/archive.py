@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from .seller import _PATHS, _invalid_json_constant, _moscow_midnight
+from .connections import store_alias
 
 
 _SCHEMES = ("FBO", "FBS")
@@ -90,7 +91,7 @@ def _currency(product):
     return "unknown"
 
 
-def _records(postings, scheme, page, relative_path):
+def _records(postings, scheme, page, relative_path, store_id=None):
     for posting_index, posting in postings:
         products = posting["products"]
         skus = [_observed(product.get("sku")) for product in products]
@@ -124,7 +125,10 @@ def _records(postings, scheme, page, relative_path):
                 observed_financial = {field: _money(item.get(field)) for field in _FINANCIAL_FIELDS}
                 source_ref["financial_product_index"] = financial_index
             yield {
-                "record_key": _json_bytes((scheme, number, *identity)).decode("ascii"),
+                **({"store_id": store_id} if store_id is not None else {}),
+                "record_key": _json_bytes(
+                    (store_id, scheme, number, *identity) if store_id is not None else (scheme, number, *identity)
+                ).decode("ascii"),
                 "identity_status": "unique_sku" if identifiable else "unconfirmed",
                 "scheme": scheme,
                 "posting_number": number,
@@ -159,7 +163,7 @@ def _read_checked(path, checksum):
     return body
 
 
-def _from_pages(raw_dir, snapshot_id, entries):
+def _from_pages(raw_dir, snapshot_id, entries, store_id=None):
     """Check the transcript and derive all normalized observations in page order."""
     if not isinstance(entries, list):
         raise ArchiveError("Snapshot has invalid raw page metadata")
@@ -203,7 +207,7 @@ def _from_pages(raw_dir, snapshot_id, entries):
                     new_postings.append((posting_index, posting))
                 elif seen_postings[number] != posting:
                     raise ArchiveError("Snapshot contains conflicting copies of a posting")
-            records.extend(_records(new_postings, scheme, page_number, relative_path))
+            records.extend(_records(new_postings, scheme, page_number, relative_path, store_id))
             entry_index += 1
             if not page["has_next"]:
                 break
@@ -221,11 +225,21 @@ def _normalized_bytes(records):
     return b"".join(_json_bytes(record) + b"\n" for record in records)
 
 
-def capture(client, start: date, end: date, data_dir: Path) -> dict:
+def _store_root(data_dir, store_id):
+    root = Path(data_dir)
+    if store_id is None:
+        return root
+    namespace = root / "stores" / store_alias(store_id)
+    if any(path.is_symlink() for path in (root, namespace.parent, namespace)):
+        raise ArchiveError("Store archive paths must be local directories")
+    return namespace
+
+
+def capture(client, start: date, end: date, data_dir: Path, *, store_id=None) -> dict:
     """Fetch both complete schemes and publish an immutable local snapshot."""
     since, to, window = _window(start, end)
     snapshot_id = uuid4().hex
-    data_dir = Path(data_dir)
+    data_dir = _store_root(data_dir, store_id)
     raw_root, normalized_root = data_dir / "raw", data_dir / "normalized"
     raw_final, normalized_final = raw_root / snapshot_id, normalized_root / snapshot_id
     entries = []
@@ -255,12 +269,13 @@ def capture(client, start: date, end: date, data_dir: Path) -> dict:
                     scheme, since, to,
                     page_observer=lambda page, body, _parsed, scheme=scheme: save_page(scheme, page, body),
                 )
-            records, _ = _from_pages(raw_dir, snapshot_id, entries)
+            records, _ = _from_pages(raw_dir, snapshot_id, entries, store_id)
             body = _normalized_bytes(records)
             _write_file(normalized_dir / "records.jsonl", body)
             manifest = {
                 "snapshot_id": snapshot_id,
-                "schema_version": _VERSION,
+                "schema_version": _VERSION if store_id is None else 2,
+                **({"store_id": store_id} if store_id is not None else {}),
                 "source": "Ozon Seller API",
                 "source_methods": {scheme: f"POST {_PATHS[scheme]}" for scheme in _SCHEMES},
                 "window": window,
@@ -287,6 +302,7 @@ def capture(client, start: date, end: date, data_dir: Path) -> dict:
     except (OSError, ValueError, RecursionError):
         raise ArchiveError("Local snapshot files could not be committed") from None
     return {
+        **({"store_id": store_id} if store_id is not None else {}),
         "snapshot_id": snapshot_id,
         "status": "complete",
         "complete": True,
@@ -296,11 +312,11 @@ def capture(client, start: date, end: date, data_dir: Path) -> dict:
     }
 
 
-def load_snapshot(data_dir: Path, snapshot_id: str) -> tuple[dict, list[dict]]:
+def load_snapshot(data_dir: Path, snapshot_id: str, *, store_id=None) -> tuple[dict, list[dict]]:
     """Load a committed snapshot after checking both parts and their provenance."""
     if not isinstance(snapshot_id, str) or not _SNAPSHOT_ID.fullmatch(snapshot_id):
         raise ArchiveError("Invalid snapshot identifier")
-    data_dir = Path(data_dir)
+    data_dir = _store_root(data_dir, store_id)
     raw_dir = data_dir / "raw" / snapshot_id
     normalized_dir = data_dir / "normalized" / snapshot_id
     manifest_path = raw_dir / "manifest.json"
@@ -313,7 +329,8 @@ def load_snapshot(data_dir: Path, snapshot_id: str) -> tuple[dict, list[dict]]:
         if (
             not isinstance(manifest, dict) or manifest.get("snapshot_id") != snapshot_id
             or manifest.get("complete") is not True or type(manifest.get("schema_version")) is not int
-            or manifest["schema_version"] != _VERSION or manifest.get("source") != "Ozon Seller API"
+            or manifest["schema_version"] != (_VERSION if store_id is None else 2)
+            or manifest.get("store_id") != store_id or manifest.get("source") != "Ozon Seller API"
             or manifest.get("source_methods") != {scheme: f"POST {_PATHS[scheme]}" for scheme in _SCHEMES}
         ):
             raise ArchiveError("Snapshot manifest is incomplete or uses an unsupported schema")
@@ -336,7 +353,7 @@ def load_snapshot(data_dir: Path, snapshot_id: str) -> tuple[dict, list[dict]]:
         normalized = manifest.get("normalized")
         if not isinstance(normalized, dict) or normalized.get("path") != f"normalized/{snapshot_id}/records.jsonl":
             raise ArchiveError("Snapshot manifest has no normalized records metadata")
-        records, expected_raw_files = _from_pages(raw_dir, snapshot_id, manifest.get("raw_pages"))
+        records, expected_raw_files = _from_pages(raw_dir, snapshot_id, manifest.get("raw_pages"), store_id)
         if (
             {path.name for path in raw_dir.iterdir()} != expected_raw_files
             or {path.name for path in normalized_dir.iterdir()} != {"records.jsonl"}
