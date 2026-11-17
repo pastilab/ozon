@@ -1,11 +1,13 @@
 """Import observed Ozon posting items into the managed raw tab."""
 
 import argparse
+from collections import Counter
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
 import json
 import os
+import re
 import sys
 
 from .seller import SellerAPIError, SellerClient, _moscow_midnight
@@ -20,6 +22,7 @@ HEADERS = (
     "financial_discount_percent", "posting_unmatched_financial",
 )
 _MONEY_FIELDS = ("price", "old_price", "total_discount_value", "total_discount_percent")
+_MONEY_OBJECT_FIELDS = ("amount", "value", "currency", "currency_code", "units", "nanos")
 _CURRENCY_INDEX = HEADERS.index("currency_code")
 _MONEY_START = HEADERS.index("financial_price")
 
@@ -32,19 +35,41 @@ def _text(value):
     raise ValueError("Unexpected type in an Ozon source field")
 
 
+def _money(value):
+    if not isinstance(value, dict):
+        return _text(value)
+    parts = {field: _text(value[field]) for field in _MONEY_OBJECT_FIELDS if field in value}
+    if not parts:
+        raise ValueError("Unrecognized Ozon monetary object")
+    return json.dumps(parts, separators=(",", ":"))
+
+
+def _currency(product):
+    price = product.get("price")
+    fields = [product.get("currency_code"), product.get("currency")]
+    if isinstance(price, dict):
+        fields.extend((price.get("currency_code"), price.get("currency")))
+    codes = {_text(value) for value in fields if value is not None and value != ""}
+    if len(codes) == 1:
+        code = next(iter(codes))
+        if re.fullmatch(r"[A-Z]{3}", code):
+            return code
+    return "unknown"
+
+
 def normalize_postings(account_id, scheme, postings):
     account = sha256(account_id.encode("utf-8")).hexdigest()
     rows = {}
-    excluded = 0
+    excluded = Counter()
     for posting in postings:
         try:
             posting_number = _text(posting.get("posting_number"))
             products = posting["products"]
             skus = [_text(product.get("sku")) for product in products]
             if not posting_number.strip() or not skus or any(not sku.strip() for sku in skus):
-                raise ValueError
+                raise ValueError("missing identity")
             if len(skus) != len(set(skus)):
-                raise ValueError
+                raise ValueError("duplicate SKU")
             financial = posting.get("financial_data")
             candidates = financial.get("products") if isinstance(financial, dict) else None
             by_sku = {}
@@ -61,7 +86,10 @@ def normalize_postings(account_id, scheme, postings):
                     ambiguous.add(sku)
                 by_sku[sku] = item
             unmatched = [
-                {field: _text(item.get(field)) for field in ("sku", "product_id", *_MONEY_FIELDS)}
+                {
+                    **{field: _text(item.get(field)) for field in ("sku", "product_id")},
+                    **{field: _money(item.get(field)) for field in _MONEY_FIELDS},
+                }
                 for item in financial_items
                 if _text(item.get("sku")) not in skus or _text(item.get("sku")) in ambiguous
             ]
@@ -80,19 +108,27 @@ def normalize_postings(account_id, scheme, postings):
                     *(_text(posting.get(field)) for field in (
                         "created_at", "in_process_at", "status", "substatus",
                     )),
-                    _text(product.get("price")), _text(product.get("quantity")),
-                    _text(product.get("currency_code")) or "unknown",
-                    *(_text(money.get(field)) for field in _MONEY_FIELDS),
+                    _money(product.get("price")), _text(product.get("quantity")),
+                    _currency(product),
+                    *(_money(money.get(field)) for field in _MONEY_FIELDS),
                     unmatched_json if sku == anchor_sku else "",
                 )
                 if key in rows and rows[key] != row:
-                    raise ValueError
+                    raise ValueError("conflicting row")
                 posting_rows[key] = row
             rows.update(posting_rows)
-        except (ValueError, KeyError, AttributeError, TypeError):
-            excluded += 1
+        except (ValueError, KeyError, AttributeError, TypeError) as error:
+            known_reasons = (
+                "missing identity", "duplicate SKU", "conflicting row",
+                "Unexpected type in an Ozon source field", "Unrecognized Ozon monetary object",
+            )
+            reason = str(error)
+            excluded[reason if reason in known_reasons else "invalid structure"] += 1
     if excluded:
-        raise ValueError(f"Unverified Ozon item identity or fields; excluded postings: {excluded}")
+        counts = ", ".join(f"{reason}: {count}" for reason, count in sorted(excluded.items()))
+        raise ValueError(
+            f"Unverified Ozon item identity or fields; excluded postings: {sum(excluded.values())} ({counts})"
+        )
     return list(rows.values())
 
 
