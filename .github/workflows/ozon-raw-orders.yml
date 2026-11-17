@@ -105,6 +105,13 @@ jobs:
               print("Protected cells, formulas and notes unchanged", flush=True)
               sys.exit(run.returncode)
           except SheetsError as error:
+              if str(error) in {
+                  "Google Sheets read rejected the request (HTTP 403)",
+                  "Google Sheets read rejected the request (HTTP 404)",
+              }:
+                  principal = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]).get("client_email", "")
+                  if isinstance(principal, str) and principal.endswith(".iam.gserviceaccount.com"):
+                      print("Google Sheets service account:", principal, flush=True)
               sys.exit(str(error))
           except ValueError:
               sys.exit("Google Sheets configuration or verification response is invalid")
