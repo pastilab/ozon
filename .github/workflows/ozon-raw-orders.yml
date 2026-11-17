@@ -1,0 +1,49 @@
+name: Ozon raw orders import
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: First Moscow date (YYYY-MM-DD)
+        required: true
+        type: string
+      end_date:
+        description: Exclusive Moscow end date (YYYY-MM-DD)
+        required: true
+        type: string
+      write:
+        description: Write only after the owner approves this test window and destination
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: ozon-raw-orders-import
+  cancel-in-progress: false
+jobs:
+  import:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install project and verify with mocks
+        run: |
+          python3 -m pip install '.[import-orders,test]'
+          python3 -m pytest -q
+      - name: Preview or import raw orders
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+          WRITE_ORDERS: ${{ inputs.write }}
+          OZON_CLIENT_ID: ${{ secrets.OZON_CLIENT_ID }}
+          OZON_API_KEY: ${{ secrets.OZON_API_KEY }}
+          GOOGLE_SPREADSHEET_ID: ${{ secrets.GOOGLE_SPREADSHEET_ID || vars.GOOGLE_SPREADSHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          args=()
+          if [[ "$WRITE_ORDERS" == true ]]; then
+            args+=(--write)
+          fi
+          python3 -m ozon_sync.import_orders "${args[@]}" -- "$START_DATE" "$END_DATE"
