@@ -40,6 +40,7 @@ class MemorySheets:
         self.gets = []
         self.writes = []
         self.fail_write = False
+        self.skip_write = False
 
     def get(self, url, *, params, timeout, allow_redirects):
         if allow_redirects:
@@ -69,6 +70,8 @@ class MemorySheets:
         self.writes.append(deepcopy(json["requests"]))
         if self.fail_write:
             return Response({"error": {"message": "private-message-sentinel"}}, 403)
+        if self.skip_write:
+            return Response({"replies": [{} for _ in json["requests"]]})
         for request in json["requests"]:
             if "addSheet" in request:
                 properties = request["addSheet"]["properties"]
@@ -181,4 +184,23 @@ class SheetsWriterTests(unittest.TestCase):
         with self.assertRaises(SheetsError) as failure:
             self.writer(sheets).sync(HEADERS, [("key", "100.00")], write=True)
         self.assertNotIn("private-message-sentinel", str(failure.exception))
+        self.assertEqual(len(sheets.writes), 1)
+
+    def test_formula_in_managed_cells_blocks_write(self):
+        formula = {"userEnteredValue": {"formulaValue": "=100"}}
+        sheets = MemorySheets([[cell(value) for value in HEADERS], [cell("key"), formula]])
+
+        with self.assertRaises(SheetsError):
+            self.writer(sheets).sync(HEADERS, [("key", "100.00")], write=True)
+
+        self.assertFalse(sheets.writes)
+        self.assertEqual(sheets.rows[1][1], formula)
+
+    def test_unverified_batch_is_not_reported_as_success_or_retried(self):
+        sheets = MemorySheets([[cell(value) for value in HEADERS]])
+        sheets.skip_write = True
+
+        with self.assertRaisesRegex(SheetsError, "did not verify"):
+            self.writer(sheets).sync(HEADERS, [("key", "100.00")], write=True)
+
         self.assertEqual(len(sheets.writes), 1)

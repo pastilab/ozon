@@ -34,7 +34,7 @@ def _read_text(cell):
     entered = cell.get("userEnteredValue")
     if not entered and not cell.get("effectiveValue"):
         return ""
-    if not isinstance(entered, dict) or not isinstance(entered.get("stringValue"), str):
+    if not isinstance(entered, dict) or set(entered) != {"stringValue"} or not isinstance(entered["stringValue"], str):
         raise SheetsError("Managed cells must contain text or be empty")
     return entered["stringValue"]
 
@@ -111,11 +111,12 @@ class SheetsWriter:
             raise ValueError("Missing or invalid GOOGLE_SERVICE_ACCOUNT_JSON") from None
 
         from google.auth.transport.requests import AuthorizedSession
+        from google.auth.exceptions import GoogleAuthError
         from google.oauth2 import service_account
 
         try:
             credentials = service_account.Credentials.from_service_account_info(info, scopes=[_SHEETS_SCOPE])
-        except (KeyError, TypeError, ValueError):
+        except (GoogleAuthError, KeyError, TypeError, ValueError):
             raise ValueError("Missing or invalid GOOGLE_SERVICE_ACCOUNT_JSON") from None
         return cls(spreadsheet_id, AuthorizedSession(credentials, max_refresh_attempts=0))
 
@@ -157,6 +158,8 @@ class SheetsWriter:
         """Plan or atomically apply a text-only upsert by the first managed column."""
         if type(write) is not bool:
             raise ValueError("write must be a boolean")
+        if isinstance(headers, str):
+            raise ValueError("Managed headers must be a sequence of column names")
         headers = tuple(headers)
         if not headers or any(not isinstance(value, str) or not value.strip() for value in headers):
             raise ValueError("Managed headers must be nonempty text")
