@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from .connections import store_alias
+from .group_mapping import group_mapping
+from .seller import _moscow_midnight
 
 
 LIST = "/v3/product/list"
@@ -61,6 +63,10 @@ def _listed(client, visibility, limit=100):
 
 def collect_catalog(client, store_id, *, observed_at):
     alias = store_alias(store_id)
+    observed = datetime.fromisoformat(observed_at)
+    if observed.utcoffset() is None:
+        raise ValueError("Use a timezone-aware catalog timestamp")
+    catalog_day = observed.astimezone(_moscow_midnight(observed.date()).tzinfo).date()
     populations = {state: _listed(client, state) for state in ("ALL", "ARCHIVED")}
     listed = {}
     for state, (products, _) in populations.items():
@@ -116,7 +122,7 @@ def collect_catalog(client, store_id, *, observed_at):
                 "type_id": card.get("type_id"), "archived": archived,
                 "status": statuses.get("status"), "status_name": statuses.get("status_name"),
                 "visibility_sources": sorted(views), "sku_sources": sources,
-                "report_group": None, "report_group_status": "unconfirmed",
+                **group_mapping(alias, sku, catalog_day, sku_sources),
                 "source": [LIST, INFO], "observed_at_utc": observed_at,
             }
     summary = {
