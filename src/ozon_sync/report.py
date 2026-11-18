@@ -1,6 +1,6 @@
 """Preview explicit report changes and apply only owner-approved empty-cell fills."""
 
-from datetime import date
+from datetime import date, datetime
 import hashlib
 import json
 import math
@@ -9,6 +9,7 @@ import re
 
 from .sheets import SheetsError, SheetsWriter, _column_letter
 from .connections import store_alias
+from .reporting_dates import moscow_date
 
 
 RULES_VERSION = "oz-005-v1"
@@ -63,6 +64,8 @@ def _period(value):
         raise ReportError(message) from None
     if start >= end or raw_dates != (start.isoformat(), end.isoformat()):
         raise ReportError(message)
+    if end > moscow_date():
+        raise ReportError("Select only completed Moscow calendar days")
     return dict(value)
 
 
@@ -137,6 +140,10 @@ def _evidence(snapshot, period, store_id=None):
         or not isinstance(records, (tuple, list))
     ):
         raise ReportError("The verified complete archive must cover the requested Moscow period")
+    captured_at = manifest.get("captured_at_utc")
+    reporting_end = date.fromisoformat(period["moscow_end_exclusive"])
+    if captured_at is not None and moscow_date(datetime.fromisoformat(captured_at)) < reporting_end:
+        raise ReportError("Fetch a fresh archive after the final reporting day has ended")
     by_key = {}
     for record in records:
         key = record.get("record_key") if isinstance(record, dict) else None
