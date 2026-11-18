@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from .sheets import _column_letter
+from .reporting_dates import completed_days
 
 
 TEST_SPREADSHEET = "1GeEoq2_a1Nab8BRJd7WV-aeki8xVx8Yr0Mf4XkbhaW4"
@@ -39,21 +40,23 @@ def date_columns(cells, days):
     return mapping
 
 
-def history_plan(result, observation, benchmarks=None, partial_days=()):
+def history_plan(result, observation, benchmarks=None, partial_days=(), *, now=None):
     if observation.get("spreadsheetId") != TEST_SPREADSHEET:
         raise ValueError("History writes are authorized only for the test copy")
     sheet, = [sheet for sheet in observation["sheets"] if sheet["properties"]["title"] == "по дням Ozon"]
     cells = grid_cells(sheet)
-    columns = date_columns(cells, result["days"])
+    days = completed_days(result["days"], now=now, captured_at=result.get("captured_at_utc"))
+    days = {day: totals for day, totals in days.items() if day not in partial_days}
+    columns = date_columns(cells, days)
     benchmarks = benchmarks or {}
     changes = []
     summary = []
-    for day, totals in result["days"].items():
+    for day, totals in days.items():
         benchmark = benchmarks.get(day)
         uncertain = totals["paid_per_unit"] != totals["paid_line_total"]
         turnover = None if uncertain or totals["fx_blockers"] else totals["rub_if_line_total"]
         discrepancy = None if turnover is None or benchmark is None else turnover - Decimal(benchmark)
-        status = "partial" if day in partial_days else "verified"
+        status = "verified"
         if uncertain or totals["fx_blockers"]:
             status = "unresolved_amount"
         elif discrepancy:
@@ -71,7 +74,7 @@ def history_plan(result, observation, benchmarks=None, partial_days=()):
             entered = old.get("userEnteredValue", {})
             if "formulaValue" in entered or old.get("dataValidation"):
                 raise ValueError("A daily target contains a formula or validation")
-            cell_status = status if row == 42 else ("partial" if day in partial_days else "verified")
+            cell_status = status if row == 42 else "verified"
             color = {
                 "verified": {"red": 0.78, "green": 0.92, "blue": 0.76},
                 "dashboard_discrepancy": {"red": 1, "green": 0.72, "blue": 0.4},

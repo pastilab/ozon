@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from .report import _bounds, _observed
+from .reporting_dates import completed_days
 from .fx import BuyerFx, amount
 from .seller import _moscow_midnight
 from .sheets import _column_letter
@@ -43,7 +44,7 @@ def read_posting_report(path):
     return rows
 
 
-def daily_totals(snapshot, reports, fx=None):
+def daily_totals(snapshot, reports, fx=None, *, now=None):
     manifest, records = snapshot
     if manifest.get("store_id") != "sportberry" or manifest.get("complete") is not True:
         raise ValueError("A complete SportBerry archive is required")
@@ -134,10 +135,14 @@ def daily_totals(snapshot, reports, fx=None):
             "rub_if_per_unit": Decimal("0.00"), "rub_if_line_total": Decimal("0.00"),
             "fx_blockers": {}, "estimated_fx": False,
         }
+    captured_at = manifest.get("captured_at_utc")
+    days = completed_days(days, now=now, captured_at=captured_at)
     postings_by_order = defaultdict(set)
     fx_audit = []
     for key, (currency, paid) in paid_by_key.items():
         signature, day, status, order_number, record_key = by_key[key]
+        if day.isoformat() not in days:
+            continue
         scheme, _, _, quantity, cap = signature
         totals = days[day.isoformat()]
         totals["rows"] += 1
@@ -159,6 +164,7 @@ def daily_totals(snapshot, reports, fx=None):
     return {
         "rules_version": "sportberry-daily-v1",
         "snapshot_id": manifest["snapshot_id"],
+        "captured_at_utc": captured_at,
         "days": days,
         "rows_by_scheme": dict(Counter(key[0] for key in by_key)),
         "duplicate_report_rows": duplicates,
@@ -168,12 +174,13 @@ def daily_totals(snapshot, reports, fx=None):
     }
 
 
-def address_preview(result, worksheet_range, observed_cells):
+def address_preview(result, worksheet_range, observed_cells, *, now=None):
     top, left, bottom, right = _bounds(worksheet_range)
     if bottom != top + 1 or right - left + 1 != len(result["days"]):
         raise ValueError("Use two rows (amount, quantity) and one column per Moscow day")
     cells = []
-    for column, (day, totals) in enumerate(result["days"].items(), left + 1):
+    days = completed_days(result["days"], now=now, captured_at=result.get("captured_at_utc"))
+    for column, (day, totals) in enumerate(days.items(), left + 1):
         per_unit, line_total = totals["paid_per_unit"], totals["paid_line_total"]
         ambiguous_scale = per_unit != line_total
         fx_blockers = totals["fx_blockers"]
