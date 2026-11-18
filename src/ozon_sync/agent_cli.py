@@ -14,6 +14,7 @@ from .catalog import capture_catalog
 from .connections import DEFAULT_STORE, bind_store, report_target, seller_for_store, sheets_environ, store_alias
 from .fx import BuyerFx, CbrRates
 from .report import ReportClient, ReportSheets
+from .performance import PerformanceClient, capture_performance
 from .seller import SellerAPIError
 from .sheets import SheetsError
 from .sportberry_daily import address_preview, daily_totals, read_posting_report
@@ -87,6 +88,9 @@ def _parser():
     fetch.add_argument("start", type=_date_arg, help="first Moscow date")
     fetch.add_argument("end", type=_date_arg, help="exclusive Moscow end date")
     commands.add_parser("catalog", help="Read and publish the complete local SKU register")
+    performance = commands.add_parser("performance-fetch", help="Archive SportBerry Performance statistics")
+    performance.add_argument("start", type=_date_arg)
+    performance.add_argument("end", type=_date_arg, help="exclusive end, at most today in Moscow")
     inspect = commands.add_parser("inspect", help="Verify a snapshot and summarize its records")
     inspect.add_argument("snapshot")
     preview = commands.add_parser("preview", help="Read existing report cells and prepare proposals")
@@ -109,6 +113,15 @@ def _parser():
 
 
 def _run(args):
+    if args.command == "performance-fetch":
+        if args.store != "sportberry" or args.legacy_archive:
+            raise ValueError("Performance statistics are scoped to SportBerry")
+        manifest = capture_performance(PerformanceClient.from_env(), args.start, args.end, args.data_dir)
+        return {
+            "snapshot_id": manifest["snapshot_id"], "campaign_count": len(manifest["campaigns"]),
+            "campaign_types": sorted({item.get("advObjectType", "UNKNOWN") for item in manifest["campaigns"].values()}),
+            "coverage_status": manifest["coverage_status"],
+        }
     if args.legacy_archive and (args.store != DEFAULT_STORE or args.command not in ("inspect", "preview")):
         raise ValueError("Legacy archives are read-only and cannot be used for other stores")
     if args.command in ("fetch", "catalog"):
