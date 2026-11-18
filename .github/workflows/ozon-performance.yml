@@ -1,0 +1,49 @@
+name: Ozon Performance read-only archive
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: First Moscow date
+        required: true
+        default: '2026-10-12'
+      end:
+        description: Exclusive end, no later than today in Moscow
+        required: true
+        default: '2026-11-18'
+      artifact_public_key:
+        description: Operator RSA public key in PEM format
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: sportberry-performance-read
+  cancel-in-progress: false
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install archive encryption
+        run: python -m pip install 'cryptography>=44,<47'
+      - name: Capture SportBerry statistics
+        env:
+          PYTHONPATH: src
+          OZON_SPORTBERRY_PERFORMANCE_CLIENT_ID: ${{ secrets.OZON_SPORTBERRY_PERFORMANCE_CLIENT_ID }}
+          OZON_SPORTBERRY_PERFORMANCE_CLIENT_SECRET: ${{ secrets.OZON_SPORTBERRY_PERFORMANCE_CLIENT_SECRET }}
+          REPORT_START: ${{ inputs.start }}
+          REPORT_END: ${{ inputs.end }}
+        run: python -m ozon_sync.agent_cli --store sportberry performance-fetch "$REPORT_START" "$REPORT_END"
+      - name: Encrypt private archive
+        env:
+          ARTIFACT_PUBLIC_KEY: ${{ inputs.artifact_public_key }}
+        run: python .github/scripts/encrypt-performance.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-sportberry-performance
+          path: encrypted-performance.json
+          retention-days: 3
+          if-no-files-found: error

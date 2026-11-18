@@ -2,6 +2,7 @@
 
 - Магазин — **SportBerry**. Владелец подтвердил принадлежность текущего подключения в [OZ-006](https://github.com/pastilab/ozon/issues/21).
 - Псевдоним подключения и локальный ключ магазина — `sportberry`.
+- Для рекламы используется отдельный Performance API Client ID и Client Secret в `OZON_SPORTBERRY_PERFORMANCE_CLIENT_ID` и `OZON_SPORTBERRY_PERFORMANCE_CLIENT_SECRET`. Seller API ключи для этой авторизации не используются. Отпечаток рекламного сервисного аккаунта привязывается к локальному пространству `data/stores/sportberry/performance`. Доступ к фактическим кампаниям проверяется живым запуском OZ-008.
 - Подтверждённые операции чтения — FBO `POST /v3/posting/fbo/list`, FBS `POST /v4/posting/fbs/list`, каталог `POST /v3/product/list` и `POST /v3/product/info/list`.
 - Контрольное окно отправлений — 14–15 ноября 2026 г., Europe/Moscow. Новый архив с указанием магазина содержит 98 строк FBO и 6 FBS. Это выборка отправлений в окне чтения, календарь оформления и историческая цена остаются вопросами [OZ-004](../OZ-004.md).
 - Марка в карточке товара описывает товар. В каталоге SportBerry могут встречаться товары других марок.
