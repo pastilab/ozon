@@ -116,7 +116,9 @@ def _run(args):
     if args.command == "performance-fetch":
         if args.store != "sportberry" or args.legacy_archive:
             raise ValueError("Performance statistics are scoped to SportBerry")
-        manifest = capture_performance(PerformanceClient.from_env(), args.start, args.end, args.data_dir)
+        manifest = capture_performance(
+            PerformanceClient.from_env(), args.start, args.end, args.data_dir, include_controls=True,
+        )
         return {
             "snapshot_id": manifest["snapshot_id"], "campaign_count": len(manifest["campaigns"]),
             "campaign_types": sorted({item.get("advObjectType", "UNKNOWN") for item in manifest["campaigns"].values()}),
