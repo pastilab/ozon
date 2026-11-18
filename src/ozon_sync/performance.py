@@ -136,6 +136,18 @@ class PerformanceClient:
             "dateFrom": start.isoformat(), "dateTo": (end - timedelta(days=1)).isoformat(),
         })
 
+    def expense(self, start, end):
+        reporting_window(start, end)
+        return self._request("GET", "/api/client/statistics/expense", token=self._access_token(), query={
+            "dateFrom": start.isoformat(), "dateTo": (end - timedelta(days=1)).isoformat(),
+        })
+
+    def cpc_day(self, day):
+        reporting_window(day, day + timedelta(days=1))
+        return self._request("GET", "/api/client/statistics/campaign/product", token=self._access_token(), query={
+            "dateFrom": day.isoformat(), "dateTo": day.isoformat(),
+        })
+
     def campaign_report(self, campaign_ids, start, end, observer, *, resume_uuid=None, polls=30):
         reporting_window(start, end)
         if not 1 <= len(campaign_ids) <= 10 or any(not str(x).isdecimal() for x in campaign_ids):
@@ -170,7 +182,7 @@ class PerformanceClient:
         return {"uuid": job, "state": "IN_PROGRESS", "raw": None}
 
 
-def capture_performance(client, start, end, data_dir):
+def capture_performance(client, start, end, data_dir, *, include_controls=False):
     reporting_window(start, end)
     root = Path(data_dir) / "stores" / "sportberry" / "performance"
     if any(path.is_symlink() for path in (Path(data_dir), root.parent.parent, root.parent, root)):
@@ -198,6 +210,11 @@ def capture_performance(client, start, end, data_dir):
         if not daily.strip() or daily.lstrip().startswith(b"<"):
             raise PerformanceError("Performance daily report is empty or is not a data report")
         save("daily.csv", daily, "/api/client/statistics/daily")
+        if include_controls:
+            save("expense.csv", client.expense(start, end), "/api/client/statistics/expense")
+            for offset in range((end - start).days):
+                day = start + timedelta(days=offset)
+                save(f"cpc-{day}.csv", client.cpc_day(day), "/api/client/statistics/campaign/product")
         manifest = {
             "schema_version": 1, "store_id": "sportberry", "snapshot_id": snapshot_id,
             "account_fingerprint": client.account_fingerprint, "fetched_at": datetime.now(timezone.utc).isoformat(),

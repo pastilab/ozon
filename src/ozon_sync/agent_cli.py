@@ -15,6 +15,7 @@ from .connections import DEFAULT_STORE, bind_store, report_target, seller_for_st
 from .fx import BuyerFx, CbrRates
 from .report import ReportClient, ReportSheets
 from .performance import PerformanceClient, capture_performance
+from .performance_report import advertising_plan, archive_normalized, load_performance
 from .seller import SellerAPIError
 from .sheets import SheetsError
 from .sportberry_daily import address_preview, daily_totals, read_posting_report
@@ -91,6 +92,10 @@ def _parser():
     performance = commands.add_parser("performance-fetch", help="Archive SportBerry Performance statistics")
     performance.add_argument("start", type=_date_arg)
     performance.add_argument("end", type=_date_arg, help="exclusive end, at most today in Moscow")
+    performance_preview = commands.add_parser("performance-preview", help="Prepare SportBerry advertising cells")
+    performance_preview.add_argument("--snapshot", required=True)
+    performance_preview.add_argument("--observed-cells", required=True, type=Path)
+    performance_preview.add_argument("--output", required=True, type=Path)
     inspect = commands.add_parser("inspect", help="Verify a snapshot and summarize its records")
     inspect.add_argument("snapshot")
     preview = commands.add_parser("preview", help="Read existing report cells and prepare proposals")
@@ -113,10 +118,27 @@ def _parser():
 
 
 def _run(args):
+    if args.command == "performance-preview":
+        if args.store != "sportberry" or args.legacy_archive or not re.fullmatch("[0-9a-f]{32}", args.snapshot):
+            raise ValueError("Select a scoped SportBerry Performance snapshot")
+        folder = args.data_dir / "stores" / "sportberry" / "performance" / args.snapshot
+        result = load_performance(folder)
+        normalized_digest = archive_normalized(result, args.data_dir)
+        observation = _read_object(args.observed_cells)
+        summary, changes = advertising_plan(result, observation)
+        with args.output.open("x", encoding="utf-8") as file:
+            json.dump({**result, "cells": summary, "changes": changes}, file, default=_json_decimal,
+                      ensure_ascii=False, indent=2, allow_nan=False)
+        return {
+            "days": len(result["days"]), "records": len(result["records"]),
+            "planned_cells": len(changes), "normalized_sha256": normalized_digest,
+        }
     if args.command == "performance-fetch":
         if args.store != "sportberry" or args.legacy_archive:
             raise ValueError("Performance statistics are scoped to SportBerry")
-        manifest = capture_performance(PerformanceClient.from_env(), args.start, args.end, args.data_dir)
+        manifest = capture_performance(
+            PerformanceClient.from_env(), args.start, args.end, args.data_dir, include_controls=True,
+        )
         return {
             "snapshot_id": manifest["snapshot_id"], "campaign_count": len(manifest["campaigns"]),
             "campaign_types": sorted({item.get("advObjectType", "UNKNOWN") for item in manifest["campaigns"].values()}),

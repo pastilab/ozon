@@ -103,3 +103,13 @@ def test_completed_days_are_checked_before_a_request():
         reporting_window(date(2026, 11, 17), date(2026, 11, 19), now=instant)
     with pytest.raises(PerformanceError, match="62"):
         reporting_window(date(2026, 1, 1), date(2026, 11, 18), now=instant)
+
+
+def test_expired_token_is_refreshed():
+    performance, opener = client([
+        TOKEN, {"list": []}, {**TOKEN, "access_token": "replacement-token"}, {"list": []},
+    ], clock=Mock(side_effect=[0, 2000, 2000]))
+    performance.campaigns(Mock())
+    performance.campaigns(Mock())
+    assert opener.call_args_list[1].args[0].headers["Authorization"] == "Bearer private-token"
+    assert opener.call_args_list[3].args[0].headers["Authorization"] == "Bearer replacement-token"
